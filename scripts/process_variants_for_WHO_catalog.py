@@ -8,26 +8,31 @@ import Bio.Data
 from Bio import Seq, SeqIO, Entrez
 
 # dataframe of all regions in H37Rv and their coordinates. Includes genes and non-coding regions
-h37Rv_full = pd.read_csv("/home/sak0914/Mtb_Megapipe/references/ref_genome/mycobrowser_h37rv_v4.csv")
+h37Rv_full = pd.read_csv("~/Mtb_Megapipe/references/ref_genome/Mycobacterium_tuberculosis_H37Rv_txt_v5.txt", sep='\t')
 
 ################################################################## NOTES ##################################################################
 
-# initiator_codon_variant and stop_retained_variant are encoded differently in snpEff than in the catalog, but they're not Group 1-2, so ignore
-# silent variants composed of MNVs are formatted like this in the catalog: katG_c.CTCinsGAT, whereas the combineCodons function outputs katG_c.CTC>GAT
-
-# this includes LoF variants -- i.e. Rv0678_LoF is significantly associated with Bedaquiline resistance, so all component LoF mutations (frameshift, stop gained, start lost) are Group 2) Assoc w R - Interim
-who_catalog_V2 = pd.read_csv("/home/sak0914/Mtb_Megapipe/references/WHO_catalog_resistance/V2_catalog.csv", header=[2])
-who_catalog_V2 = who_catalog_V2[['drug', 'variant', 'FINAL CONFIDENCE GRADING', 'Comment']].rename(columns={'FINAL CONFIDENCE GRADING': 'confidence'})
-
 parser = argparse.ArgumentParser()
 
-# Add a required string argument for the input file (annotations)
 parser.add_argument("-i", "--input", dest='input_file', type=str, required=True)
 parser.add_argument("-o", "--output", dest='output_file', type=str, required=True)
+parser.add_argument("-v", "--version", dest='catalog_version', type=int, required=False, default=3, help='Which version of the WHO catalog to use (2 or 3 only)')
 
 cmd_line_args = parser.parse_args()
 input_file = cmd_line_args.input_file
 output_file = cmd_line_args.output_file
+catalog_version = cmd_line_args.catalog_version
+
+who_catalog = pd.read_csv(f"~/Mtb_Megapipe/references/WHO_catalog_resistance/V{catalog_version}/catalog_mutations.csv")
+
+# this includes LoF variants -- i.e. Rv0678_LoF is significantly associated with Bedaquiline resistance, so all component LoF mutations (frameshift, stop gained, start lost) are Group 2) Assoc w R - Interim
+# but can check with the following piece of code (also note that in the V3 catalog, they've included feature_ablation and transcript_ablation effects. These come from SnpEff):
+# LoF_genes = who_catalog.query("effect=='LoF' & confidence.str.contains('Assoc w R')")
+# LoF_lst = ['frameshift', 'stop_gained', 'start_lost', 'feature_ablation', 'transcript_ablation']
+# for _, row in LoF_genes.iterrows():
+#     drug = row['drug']
+#     gene = row['Gene']
+#     assert len(who_catalog.query("drug==@drug & Gene==@gene & effect in @LoF_lst & ~confidence.str.contains('Assoc w R')")) == 0
 
 
 if os.path.isfile(output_file):
@@ -128,7 +133,8 @@ def convert_H37Rv_upstream_coordinate(pos, gene):
     else:
         upstream_dist = pos - end
 
-    assert upstream_dist > 0
+    # assert statement will fail if we have a variant that extends over multiple positions, one of which is intergenic and the other is within the gene
+    # assert upstream_dist > 0
     return -upstream_dist
 
 
@@ -436,31 +442,11 @@ def get_variants_with_LoFs(df):
     # replace the variant column with {gene}_LoF
     df_LoF_add['variant'] = df_LoF_add['GENE'] + '_' + 'LoF'
 
-    # previously checked that for each (drug, gene) pair, if {gene}_LoF is R-associated, then all the component mutations have had their gradings updated, so using {gene}_LoF instead of the full variant name won't miss any resistance-associated variants
-    
-    # drug_genes_LoF = who_catalog_V2.query("effect=='LoF' & confidence != '3) Uncertain significance'")[['drug', 'gene']].reset_index(drop=True)
-    # for i, row in drug_genes_LoF.iterrows():
-    #     drug = row['drug']
-    #     gene = row['gene']
-    
-    #     lof_component_mutations = who_catalog_V2.query("drug==@drug & gene==@gene & effect in ['frameshift', 'start_lost', 'stop_gained', 'feature_ablation']")
-    #     # print(drug, gene, lof_component_mutations.confidence.unique())
-    #     assert lof_component_mutations.confidence.nunique() <= 2
-    #     assert '3) Uncertain significance' not in lof_component_mutations.confidence.values
-    #     assert '4) Not assoc w R - Interim' not in lof_component_mutations.confidence.values
-    #     assert '5) Not assoc w R' not in lof_component_mutations.confidence.values
-
     # don't return GENE_i or EFFECT_i. Won't know which column has the deleted gene and it's not worth getting, so these columns will be NaN in the annotated variants dataframe
     # but keep the primary columns. For ablations that affect multiple genes, each gene is a separate row (for the same variant) with the effect corresponding to that gene
+    QC_cols = ['AO', 'SAF', 'SAR', 'DP', 'MQM', 'AF', 'RO', 'SRF', 'SRR', 'MQMR', 'CIGAR']
     
-    # pilon cols
-    if 'BQ' in df_LoF.columns:
-        QC_cols = ['AF', 'DP', 'BQ', 'MQ', 'QUAL']
-    else:
-        # freebayes columns
-        QC_cols = ['AO', 'DP', 'MQM']
-    
-    return pd.concat([df_LoF, df_LoF_add]).dropna(subset='variant').reset_index(drop=True)[['POS', 'REF', 'ALT', 'FILTER', 'GENE', 'EFFECT', 'variant'] + QC_cols]
+    return pd.concat([df_LoF, df_LoF_add]).dropna(subset='variant').reset_index(drop=True)[['CHROM', 'POS', 'REF', 'ALT', 'GENE', 'EFFECT', 'variant'] + QC_cols]
     
 
 
@@ -525,6 +511,7 @@ if len(df) == 0:
 
 # remove imprecise variants from this if it's a pilon VCF
 if 'IMPRECISE' in df.columns:
+    
     # remove imprecise variants because the variant caller is not confidence
     df = df.query("IMPRECISE == False")
 
@@ -554,24 +541,36 @@ df_og = df.copy()
 
 df = add_variant_column(df)
 
-# some fabG1 and inhA variants are in both gene numbering systems, so make a mapping
-alias_variants_df = who_catalog_V2.loc[(~pd.isnull(who_catalog_V2['Comment'])) & (who_catalog_V2['Comment'].str.contains('alias', case=False))].drop_duplicates('variant')[['variant', 'Comment']]
+# variants upstream of fabG1 are annotated by SnpEff like fabG1_c.-. 
+# But the catalog uses inhA, which is one gene downstream of fabG1, so adjust numberings
+# luckily, both fabG1 and inhA are positive sense, so don't need to make this work for all combinations of orientations
+inhA_start = h37Rv_full.query("Name=='inhA'").Start.values[0]
 
-alias_variants = [row['Comment'].replace('Alias ', '') for _, row in alias_variants_df.iterrows()]
-alias_variants_dict = dict(zip(alias_variants, alias_variants_df['variant']))
-del who_catalog_V2['Comment']
+for _, row in df.query("variant.str.startswith('fabG1')").iterrows():
+    
+    pos = row['POS']
 
-df['variant'] = df['variant'].map(alias_variants_dict).fillna(df['variant'])
+    inhA_pos = (pos - inhA_start)
 
-# one of the alias variants is weird: fabG1_p.Leu203Leu = inhA_c.-154G>A. Because it's synonymous in fabG1, the variant column will fabG1_c.609G>N
-# so need to manually replace this
+    new_variant = f"inhA_c.{inhA_pos}{row['REF']}>{row['ALT']}"
+
+    # copy the row, update the variant name to the inhA one, and add it to the dataframe.
+    new_row_df = pd.DataFrame(row).T
+    new_row_df['variant'] = new_variant
+
+    df = pd.concat([df, new_row_df]).sort_values('POS').reset_index(drop=True)
+    
+
+# one of the inhA variants is within the coding region of fabG1: fabG1_p.Leu203Leu = inhA_c.-154G>A. 
+# Because it's synonymous in fabG1, the variant column will be fabG1_c.609G>N instead of an upstream variant because that's how SnpEff annotates it
+# so just manually replace this
 df.loc[(df['GENE']=='fabG1') & (df['HGVS_P']=='p.Leu203Leu') & (df['REF']=='G') & (df['ALT']=='A'), 'variant'] = 'inhA_c.-154G>A'
 
 # combine this with the original df for later debugging if needed
 df[['POS', 'REF', 'ALT', 'variant']].merge(df_og, on=['POS', 'REF', 'ALT'], how='outer')
 
-# then combine with the WHO catalog variants and confidences for V2 only. If V1 is needed, it will be merged in when getting resistance predictions for V1. But don't save them because each file will take up more space, and it's fairly rare for someone to need the V1 predictions
-df = df.merge(who_catalog_V2, on='variant', how='left')
+# then combine with the WHO catalog variants and the Wadsworth catalog variants
+df = df.merge(who_catalog, on='variant', how='left')
 
 # save the annotated variants file for resistance prediction
 df.drop_duplicates(subset=['variant', 'drug', 'confidence']).to_csv(output_file, sep='\t', index=False)

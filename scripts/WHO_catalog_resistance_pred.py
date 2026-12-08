@@ -8,31 +8,23 @@ import Bio.Data
 from Bio import Seq, SeqIO, Entrez
 
 # dataframe of all regions in H37Rv and their coordinates. Includes genes and non-coding regions
-h37Rv_full = pd.read_csv("/home/sak0914/Mtb_Megapipe/references/ref_genome/mycobrowser_h37rv_v4.csv")
+h37Rv_full = pd.read_csv("~/Mtb_Megapipe/references/ref_genome/Mycobacterium_tuberculosis_H37Rv_txt_v5.txt", sep='\t')
 
 ################################################################## NOTES ##################################################################
-
-# initiator_codon_variant and stop_retained_variant are encoded differently in snpEff than in the catalog, but they're not Group 1-2, so ignore
-# silent variants composed of MNVs are formatted like this in the catalog: katG_c.CTCinsGAT, whereas the combineCodons function outputs katG_c.CTC>GAT
-
-# this includes LoF variants -- i.e. Rv0678_LoF is significantly associated with Bedaquiline resistance, so all component LoF mutations (frameshift, stop gained, start lost) are Group 2) Assoc w R - Interim
-who_catalog_V2 = pd.read_csv("/home/sak0914/Mtb_Megapipe/references/WHO_catalog_resistance/V2_catalog.csv", header=[2])
-who_catalog_V2 = who_catalog_V2[['drug', 'variant', 'FINAL CONFIDENCE GRADING', 'Comment']].rename(columns={'FINAL CONFIDENCE GRADING': 'confidence'})
 
 parser = argparse.ArgumentParser()
 
 # Add a required string argument for the input file (annotations)
 parser.add_argument("-i", "--input", dest='input_file', type=str, required=True)
-
-# Add a required string argument for the output file (CSV of resistance predictions)
 parser.add_argument("-o", "--output", dest='output_file_basename', type=str, required=True)
-
+parser.add_argument("-v", "--version", dest='catalog_version', type=int, required=False, default=3, help='Which version of the WHO catalog to use (2 or 3 only)')
 parser.add_argument('--AF-thresh', type=float, dest='AF_thresh', default=0.75, help='Alternative allele frequency threshold (exclusive) to consider variants present. Default = 0.75')
 
 cmd_line_args = parser.parse_args()
 
 input_file = cmd_line_args.input_file
 output_file_basename = cmd_line_args.output_file_basename
+catalog_version = cmd_line_args.catalog_version
 AF_thresh = cmd_line_args.AF_thresh
 
 # must be a float in the range [0, 1)
@@ -40,34 +32,56 @@ if AF_thresh > 1:
     AF_thresh /= 100
 
 
+who_catalog = pd.read_csv(f"~/Mtb_Megapipe/references/WHO_catalog_resistance/V{catalog_version}/catalog_mutations.csv")
+
 
 def get_all_drug_resistances(df):
 
     resistance_dict = {}
+
+    # in V3 catalog, there are only compensatory mutations in ahpC. There are negating mutations for multiple drugs and genes, so that has to be done when iterating through genes
+    # but compensatory mutations can just be gotten once at the beginning because it is just for ahpC
+    compens_mutations = who_catalog.dropna(subset='Comment').query("Comment.str.contains('Compensatory')").variant.values
     
-    for drug in np.sort(who_catalog_V2['drug'].unique()):
+    for drug in np.sort(who_catalog['drug'].unique()):
 
         # get only Group 1-2 resistance mutations
-        R_assoc_variants = who_catalog_V2.loc[who_catalog_V2['confidence'].str.contains('Assoc w R')].query("drug==@drug").variant.values
+        R_assoc_variants = who_catalog.query("drug==@drug & confidence.str.contains('Assoc w R')").variant.values
 
         # for BDQ/CFZ, LoF in mmpL5 abrogates the effect of R-assoc Rv0678 mutations
         # for AMK/KAN, LoF in eis abrogates the effect of R-assoc eis promoter mutations
         # checked that the only mutations with "Abrogates" in the comments are these mutations
-        negating_muts = who_catalog_V2.dropna(subset="Comment").query("drug==@drug & Comment.str.contains('Abrogates')").variant.values
+        negating_muts = who_catalog.dropna(subset="Comment").query("drug==@drug & Comment.str.contains('Abrogates') & variant in @df.variant.values").variant.values
 
-        if len(df.query("variant in @negating_muts")) > 0:
-            resistance_dict[drug] = 'S'
+        # but for AMK and KAN, they could still have non-eis resistance variants. And for Bedaquiline, it could still have atpE resistance variants
+        # so make sure to negate only resistance-associated variants in those genes
+        negated_genes = who_catalog.dropna(subset="Comment").query("drug==@drug").query("Comment.str.contains('Can only confer resistance if genetically linked to a functional')").gene.unique()
+
+        # so remove the variants whose effects would be negated
+        if len(negating_muts) > 0:
+            R_assoc_variants = [variant for variant in R_assoc_variants if variant.split('_')[0] not in negated_genes]
+
+        if len(df.query("variant in @R_assoc_variants")) > 0:
+            resistance_dict[drug] = 'R'
         else:
-            if len(df.query("variant in @R_assoc_variants")) > 0:
-                resistance_dict[drug] = 'R'
-            else:
-                resistance_dict[drug] = 'S'
+            resistance_dict[drug] = 'S'
+
+        # check for isoniazid compensatory mutations
+        if drug == 'Isoniazid' and resistance_dict[drug] == 'S':
+            
+            # check if there are ahpC compensatory mutations
+            if len(df.query("variant in @compens_mutations")) > 0:
+            
+                # then check that there is also a Group 3 katG missense variant. 
+                # If so, then the combination of the compensatory mutation and a Group 3 missense katG variant indicates resistance
+                if len(df.loc[(df['GENE']=='katG') & (df['confidence']=='3) Uncertain significance') & (df['EFFECT']=='missense_variant')]) > 0:
+                    resistance_dict[drug] = 'R'
     
     resistance_df = pd.DataFrame(resistance_dict, index=[0]).T.reset_index()
     resistance_df.columns = ['Drug', 'Phenotype']
     return resistance_df
-    
 
+    
 
 def make_susceptible_dataframe():
     '''
@@ -75,7 +89,7 @@ def make_susceptible_dataframe():
     '''
     
     resistance_df = pd.DataFrame(columns=['Drug', 'Phenotype'])
-    resistance_df['Drug'] = np.sort(who_catalog_V2['drug'].unique())
+    resistance_df['Drug'] = np.sort(who_catalog['drug'].unique())
     resistance_df['Phenotype'] = 'S'
 
     return resistance_df
