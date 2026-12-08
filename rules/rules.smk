@@ -645,16 +645,13 @@ rule create_WHO_catalog_variants_TSV:
         chrom_name=$(zgrep -v '^#' {input.vcf_file_variants_combinedCodons_annot} | awk 'NR==1 {{print $1}}')
     
         if [ "$chrom_name" = "Chromosome" ]; then
-            WHO_resistance_bed_file="/home/sak0914/Mtb_Megapipe/references/WHO_catalog_resistance/regions.bed"
+            WHO_resistance_bed_file="/home/sak0914/Mtb_Megapipe/references/WHO_catalog_resistance/V3/regions.bed"
             exclude_regions_bed_file="/home/sak0914/Mtb_Megapipe/references/BED_files/RLC_Regions.Plus.LowPmapK50E4.H37Rv.bed"
         else
-            WHO_resistance_bed_file="/home/sak0914/Mtb_Megapipe/references/WHO_catalog_resistance/regions_refseq.bed"
+            WHO_resistance_bed_file="/home/sak0914/Mtb_Megapipe/references/WHO_catalog_resistance/V3/regions_refseq.bed"
             exclude_regions_bed_file="/home/sak0914/Mtb_Megapipe/references/BED_files/RLC_Regions.Plus.LowPmapK50E4.H37Rv.RefSeq.bed"
         fi
 
-        # exclude regions is regions with low EBR and low 50-mer mappability
-        # bedtools subtract -a {input.vcf_file_variants_combinedCodons_annot} -b $exclude_regions_bed_file -header | bedtools intersect -a '-' -b $WHO_resistance_bed_file -header | SnpSift extractFields '-' POS REF ALT FILTER QUAL IMPRECISE AF DP BQ MQ IC DC ANN -e "" > {output.variants_file_tsv}
-        
         bedtools intersect -a {input.vcf_file_variants_combinedCodons_annot} -b $WHO_resistance_bed_file -header | SnpSift extractFields '-' POS REF ALT FILTER QUAL IMPRECISE AF DP BQ MQ IC DC ANN -e "" > {output.variants_file_tsv}
         """
 
