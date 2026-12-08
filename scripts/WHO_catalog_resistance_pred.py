@@ -42,6 +42,8 @@ def get_all_drug_resistances(df):
     # in V3 catalog, there are only compensatory mutations in ahpC. There are negating mutations for multiple drugs and genes, so that has to be done when iterating through genes
     # but compensatory mutations can just be gotten once at the beginning because it is just for ahpC
     compens_mutations = who_catalog.dropna(subset='Comment').query("Comment.str.contains('Compensatory')").variant.values
+
+    silent_lst = ['initiator_codon_variant', 'stop_retained_variant', 'synonymous_variant']
     
     for drug in np.sort(who_catalog['drug'].unique()):
 
@@ -72,9 +74,9 @@ def get_all_drug_resistances(df):
             # check if there are ahpC compensatory mutations
             if len(df.query("variant in @compens_mutations")) > 0:
             
-                # then check that there is also a Group 3 katG missense variant. 
-                # If so, then the combination of the compensatory mutation and a Group 3 missense katG variant indicates resistance
-                if len(df.loc[(df['GENE']=='katG') & (df['confidence']=='3) Uncertain significance') & (df['EFFECT']=='missense_variant')]) > 0:
+                # then check that there is also a Group 3 katG variant
+                # If so, then the combination of the compensatory mutation and a Group 3 non-silent katG variant indicates resistance
+                if len(df.loc[(df['GENE']=='katG') & (df['WHO_confidence']=='3) Uncertain significance') & (~df['EFFECT'].str.contains('|'.join(silent_lst)))]) > 0:
                     resistance_dict[drug] = 'R'
     
     resistance_df = pd.DataFrame(resistance_dict, index=[0]).T.reset_index()
