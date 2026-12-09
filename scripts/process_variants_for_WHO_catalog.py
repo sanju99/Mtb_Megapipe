@@ -368,6 +368,99 @@ def process_intergenic_variant_WHO_catalog_coord(row):
         
 
 
+
+def fix_alr_variants_due_to_moved_start_pos(df, alr_right_pos):
+    '''
+    The updated start site is based on Strych et al. and UniProt P9WQA9.2. New start = 3841348, not 3841420 as in mycobrowser
+    '''
+    alr_left_pos = h37Rv_full.query("Name=='alr'").Start.values[0]
+    alr_original_right_pos = h37Rv_full.query("Name=='alr'").Stop.values[0]
+
+    start_diff = int(alr_original_right_pos - alr_right_pos)
+    assert start_diff > 0
+    
+    # upstream variants. They do need to be reverse complemented because alr is negative sense, so upstream variants in that orientation
+    # remove LoFs because those are duplicate rows (in order to have the LoF annotation), 
+    # and the LoF annotation is wrong now because the gene start is different
+    df_alr_upstream = df.query("GENE.str.contains('alr', na=False) & POS > @alr_right_pos & ~variant.str.endswith('_LoF')").reset_index(drop=True)
+
+    # have to add LoF annotations after this
+    df_alr_coding = df.query("GENE.str.contains('alr', na=False) & POS <= @alr_right_pos & ~variant.str.endswith('_LoF')").reset_index(drop=True)
+
+    df_alr_upstream['Dist_from_alr_start'] = alr_right_pos - df_alr_upstream['POS']
+    
+    for i, row in df_alr_upstream.iterrows():
+    
+        # this will be negative
+        upstream_pos = int(row['Dist_from_alr_start'])
+        assert upstream_pos < 0
+    
+        if len(row['REF']) == len(row['ALT']):
+            new_ref = reverse_complement(row['REF'])
+            new_alt = reverse_complement(row['ALT'])
+            df_alr_upstream.loc[i, 'variant'] = f'alr_c.{upstream_pos}{new_ref}>{new_alt}'
+        
+        # for upstream SNVs, it's easy because we can just take the REF and ALT and reverse complement them
+        # but for indels, it's not straightforward because the variant should be like insA, not G>GA
+        # so use HGVS_C column for that
+        else:
+            # this doesn't need to be reverse complemented because SnpEff is sense-aware
+            variant_string = row['HGVS_C']
+            assert not pd.isnull(variant_string)
+    
+            # the variant will be at the end, after the last digit, which will be the position of the indel
+            # so get all the characters afer the last digit
+            match = re.search(r'\d(?!.*\d)', variant_string)
+            assert match
+            variant_no_digits = variant_string[match.end():]
+    
+            df_alr_upstream.loc[i, 'variant'] = f'alr_c.{upstream_pos}{variant_no_digits}'
+    
+        
+    for i, row in df_alr_coding.iterrows():
+    
+        pos = row['POS']
+        ref = row['REF']
+        alt = row['ALT']
+    
+        # because the change in the start of alr doesn't change the frame, the effect and amino acids are the same. Only the positions need to be changed
+        effect = row['EFFECT']
+    
+        if effect == 'synonymous_variant':
+            
+            variant_string = row['HGVS_C']
+            
+            # then get the remaining string after the digits
+            match = re.search(r'\d(?!.*\d)', variant_string)
+            assert match
+            variant_no_digits = variant_string[match.end():]
+            
+            match = re.search(r'(\d+)', variant_string)
+            assert match
+            variant_num = int(match.group(1))
+    
+            df_alr_coding.loc[i, 'variant'] = f'alr_c.{variant_num-start_diff}{variant_no_digits}'
+    
+        else:
+            # to get only the non-digits from the variant, find the index of the first digit, the index of the last digit, and take the strings outside of those
+            variant_string = row['HGVS_P']
+            matches = list(re.finditer(r'\d', variant_string))
+            
+            first_digit_idx = matches[0].start()
+            last_digit_idx = matches[-1].start()
+    
+            ref_variant = variant_string[:first_digit_idx]
+            alt_variant = variant_string[last_digit_idx+1:]
+            codon_num = int(variant_string[first_digit_idx:last_digit_idx + 1]) - int(start_diff / 3)
+    
+            df_alr_coding.loc[i, 'variant'] = f'alr_{ref_variant}{codon_num}{alt_variant}'
+
+    del df_alr_upstream['Dist_from_alr_start']
+    
+    return pd.concat([df.query("~GENE.str.contains('alr', na=False)"), df_alr_coding, df_alr_upstream]).sort_values('POS')
+
+
+    
 def get_variants_with_LoFs(df):
 
     # get all feature ablations
@@ -491,6 +584,17 @@ def add_variant_column(df):
             
     # remove the intergenic variants that are downstream of both flanking genes (so not in upstream promoter regions)
     df = df.dropna(subset='variant')
+    non_alr_variants = df.query("~GENE.str.contains('alr')").variant.unique()
+
+    # fix the different start site of arl from the mycobrowser coordinates
+    # alr is negative sense
+    # this drops LoFs (like variant annotations {gene}_LoF), but that's fine because they are added in the next step
+    # {gene}_LoF anotations are only added by the function below, not by SnpEff. SnpEff outputs names like transcript_ablation, frameshift_variant, etc.
+    df = fix_alr_variants_due_to_moved_start_pos(df, 3841348)
+    non_alr_variants_after_fix = df.query("~GENE.str.contains('alr')").variant.unique()
+
+    # check that none of the non-alr variants were affected
+    assert len(set(non_alr_variants).symmetric_difference(non_alr_variants_after_fix)) == 0
 
     # combine with ablations and sort by position
     # df_LoFs could be None if there are no ablations
